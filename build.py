@@ -11,6 +11,7 @@ import datetime
 import io
 import json
 import re
+import unicodedata
 import urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -158,6 +159,9 @@ def _cell(row, letter):
 def _normalize_url(url):
     if not url:
         return "#"
+    # "n/a" typed into the website box must not become a link to https://na.
+    if re.sub(r"^https?://", "", url.strip(), flags=re.I).strip("/ .").lower() in ("na", "n/a", "none", "-"):
+        return "#"
     return url if re.match(r"^https?://", url, re.I) else f"https://{url}"
 
 
@@ -178,7 +182,68 @@ _COUNTRY_ALIASES = {
     "unitedstates": "United States",
     "unitedstatesofamerica": "United States",
     "america": "United States",
+    "netherlands": "Netherlands",
+    "thenetherlands": "Netherlands",
+    "england": "United Kingdom",
+    "wales": "United Kingdom",
 }
+
+# Corrections to what people typed on the form. Applied at build time and, via
+# window.SIGNATORY_FIXES, to the live feed too, so the two can't disagree.
+# Fixing the response sheet itself is better: delete an entry once it is right.
+#
+# SIGNATORY_NAME_FIXES: a name exactly as typed (lowercased) -> how to show it.
+SIGNATORY_NAME_FIXES = {
+    "courtney wittich": "Courtney Wittich",
+    "sarah lobb": "Sarah Lobb",
+    "community sauna cic": "Community Sauna CIC",
+    "chiltern sauna cirlce": "Chiltern Sauna Circle",
+    "feelgood sauna": "Feelgood Sauna",
+    "association francaise du sauna": "Association Française du Sauna",
+}
+# SIGNATORY_CARD_FIXES: keyed by _order_key() of the (corrected) card name.
+# Quote edits only ever apply where the signatory consented to share a quote.
+SIGNATORY_CARD_FIXES = {
+    "stanmersaunagardencic": {"url": "https://www.instagram.com/stanmersaunagarden/"},
+    "beachaccessproject": {"categories": ["Sauna Organisations and Networks"]},
+    "communitysaunacic": {"replace": [["accessbility", "accessibility"]]},
+    "associationfrançaisedusauna": {"replace": [["int the best way", "in the best way"]]},
+    "fadsaoilsaunas": {"replace": [["its more than they physical structure",
+                                    "it's more than the physical structure"]]},
+    "lögrsauna": {"endAfter": "watershed."},
+    "emmaokelly": {"commitment": "Sauna should be accessible to all."},
+}
+# Logos drawn in white, which need a dark tile to be seen.
+SIGNATORY_DARK_LOGOS = ["travellamo"]
+
+
+def _fix_name(text):
+    return SIGNATORY_NAME_FIXES.get((text or "").strip().lower(), text)
+
+
+def _apply_card_fixes(card):
+    fix = SIGNATORY_CARD_FIXES.get(_order_key(card["name"]), {})
+    if "url" in fix:
+        card["url"] = fix["url"]
+    if "categories" in fix:
+        card["categories"] = list(fix["categories"])
+    quote = card["commitment"]
+    if quote:
+        quote = fix.get("commitment", quote)
+        for old, new in fix.get("replace", []):
+            quote = quote.replace(old, new)
+        end = fix.get("endAfter")
+        if end and end in quote:
+            quote = quote[:quote.index(end) + len(end)]
+        card["commitment"] = quote
+    return card
+
+
+def _alpha_key(name):
+    """Sort key for the directory: ignores case and accents. Mirrored by
+    alphaKey() in js/signatories-feed.js."""
+    plain = unicodedata.normalize("NFKD", name or "")
+    return "".join(c for c in plain if not unicodedata.combining(c)).lower()
 
 def _normalize_country(country):
     """Canonical spelling for a freehand country. Anything not in the alias
@@ -299,7 +364,7 @@ def load_signatories(csv_url, fallback):
     for raw_row in reader:
         if not any(raw_row):
             continue
-        person_name = _cell(raw_row, _COL["name"])
+        person_name = _fix_name(_cell(raw_row, _COL["name"]))
         if not person_name:
             continue
 
@@ -314,7 +379,7 @@ def load_signatories(csv_url, fallback):
 
         commitment = _cell(raw_row, _COL["commitment"]) if _COMMITMENT_SHARE_PHRASE in consent else ""
         url = _normalize_url(_cell(raw_row, _COL["website"]))
-        organisation = _cell(raw_row, _COL["organisation"])
+        organisation = _fix_name(_cell(raw_row, _COL["organisation"]))
 
         people_rows.append({
             "signed_at": _signed_at(_cell(raw_row, _COL["timestamp"])),
@@ -377,7 +442,7 @@ def load_signatories(csv_url, fallback):
         # list first -- so adding a second signatory to an existing
         # organisation never moves that card.
         earliest = min((m["signed_at"] for m in members if m["signed_at"]), default=None)
-        return {
+        return _apply_card_fixes({
             "signed_at": earliest,
             "row_index": min(m["row_index"] for m in members),
             "name": organisation or people_names,
@@ -390,7 +455,7 @@ def load_signatories(csv_url, fallback):
             # Set on a card split off from its organisation's main card (see
             # below). Empty on every ordinary card.
             "split_of": split_of,
-        }
+        })
 
     rows = []
     for key in order:
@@ -414,23 +479,9 @@ def load_signatories(csv_url, fallback):
         for m in split:
             rows.append(make_card([m], split_of=org_key, organisation=main_card["name"]))
 
-    # Ordered by when each signatory actually signed, earliest first, so the
-    # directory reads as a lineage: founding signatories at the top, newest
-    # arrivals at the bottom. Rows whose Timestamp cell couldn't be parsed
-    # (and the committed snapshot, where that column is blank) keep their
-    # position in the sheet, which is submission order already.
-    # `rows` is still in sheet order here, so an undated row can borrow the
-    # timestamp of the last dated row above it -- that keeps it among the
-    # neighbours it was submitted between, rather than being flung to one
-    # end of the directory.
-    carried = datetime.datetime.min
-    for r in rows:
-        if r["signed_at"]:
-            carried = r["signed_at"]
-        r["_sort_at"] = r["signed_at"] or carried
-    rows.sort(key=lambda s: (s["_sort_at"], s["row_index"]))
-    for r in rows:
-        del r["_sort_at"]
+    # Alphabetical by organisation name, or by the person's name for
+    # individuals.
+    rows.sort(key=lambda s: (_alpha_key(s["name"]), _alpha_key(s["signed_by"])))
     return rows or fallback
 
 # ---------------------------------------------------------------------------
@@ -559,6 +610,26 @@ SIGNATORY_LOGO_DIR = os.path.join(ROOT, "images", "signatories")
 SIGNATORY_LOGO_URL = os.environ.get(
     "SIGNATORY_LOGO_URL", "https://drive.google.com/thumbnail?id={id}&sz=w320")
 
+# Drive's resized thumbnail comes back as a JPEG for many transparent PNGs,
+# which paints the see-through parts black. So the original is checked first
+# and used as it is when it is a transparent PNG of a sensible size.
+SIGNATORY_ORIGINAL_URL = os.environ.get(
+    "SIGNATORY_ORIGINAL_URL", "https://drive.google.com/uc?export=download&id={id}")
+SIGNATORY_ORIGINAL_MAX = 1_500_000
+
+
+def _is_transparent_png(blob):
+    if not blob.startswith(b"\x89PNG\r\n\x1a\n") or len(blob) < 26:
+        return False
+    return blob[25] in (4, 6) or b"tRNS" in blob
+
+
+def _download(url, limit=-1):
+    req = urllib.request.Request(url, headers={"User-Agent": "sauna-for-all-build"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return resp.read(limit)
+
+
 _IMAGE_MAGIC = {b"\xff\xd8\xff": "jpg", b"\x89PNG\r\n\x1a\n": "png",
                 b"GIF87a": "gif", b"GIF89a": "gif", b"RIFF": "webp"}
 
@@ -589,9 +660,12 @@ def fetch_signatory_logos(signatories):
             continue
         url = SIGNATORY_LOGO_URL.format(id=file_id)
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "sauna-for-all-build"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                blob = resp.read()
+            blob = _download(SIGNATORY_ORIGINAL_URL.format(id=file_id), SIGNATORY_ORIGINAL_MAX + 1)
+        except Exception:
+            blob = b""
+        try:
+            if not (_is_transparent_png(blob) and len(blob) <= SIGNATORY_ORIGINAL_MAX):
+                blob = _download(url)
         except Exception as exc:
             failed.append((s["name"], f"{type(exc).__name__}: {exc}"))
             continue
@@ -765,7 +839,7 @@ def nav(active):
     links = "\n".join(nav_link(item) for item in NAV_ITEMS)
     return f'''<header class="site-header">
   <div class="nav">
-    <a href="/" class="nav-logo" aria-label="Sauna for All, home"><img src="/images/logo/sauna-for-all-orange.png" alt="" style="height:34px; width:auto;"></a>
+    <a href="/" class="nav-logo"><img src="/images/logo/sauna-for-all-orange.png" alt="Sauna for All home" style="height:34px; width:auto;"></a>
     <nav class="nav-links" id="navLinks">
       {links}
     </nav>
@@ -805,7 +879,7 @@ def footer():
   <div class="container">
     <div class="footer-grid">
       <div class="footer-col" style="max-width:340px;">
-        <a href="/" aria-label="Sauna for All, home"><img src="/images/logo/sauna-for-all-orange.png" alt="" style="height:36px; width:auto;"></a>
+        <a href="/"><img src="/images/logo/sauna-for-all-orange.png" alt="Sauna for All home" style="height:36px; width:auto;"></a>
         <p class="small" style="margin-top:16px; opacity:0.75;">Public Sauna. Common Good.</p>
         {social_icons_html()}
       </div>
@@ -1009,12 +1083,12 @@ PRINCIPLES = [
      "text": "At its fullest, a public sauna-bath is a community sauna-bath, shaped by its place: in design, story and benefit. It is built with care for where it stands, carrying both the traditions it comes from and the stories of where it now lives, and keeping value in community rather than extracting it."},
     {"num": "06", "name": "Community First", "icon": "lattice",
      "text": "A community sauna-bath answers to its community, shaped by the hands and voices of the people it serves. Visitors are welcomed as guests, in ways that sustain the place rather than strain it."},
-    {"num": "07", "name": "Tended With Care", "icon": "weave",
+    {"num": "07", "name": "Tended with Care", "icon": "weave",
      "text": "Built to evidence-informed best practice, maintained for safety, and operated on safer-space principles, a public sauna-bath is stewarded responsibly, so people are treated with dignity and protected from harm."},
     {"num": "08", "name": "Reciprocity with the Natural World", "icon": "reciprocity",
      "text": "Public sauna-bathing lives in reciprocity with the natural world that sustains it: powered, built and run to tread lightly, giving back more than taking. It draws people into deepening relationship with the living world, with reverence for the peoples who have long bathed in balance with their surroundings."},
     {"num": "09", "name": "Wellbeing That Circulates", "icon": "circulate",
-     "text": "Public sauna-bathing builds relational well-being, spreading care outward: for body, mind and spirit, for the bonds between people, for healthy, regenerative local economies. What we learn, we share across borders, building a common body of practice."},
+     "text": "Public sauna-bathing builds relational wellbeing, spreading care outward: for body, mind and spirit, for the bonds between people, for healthy, regenerative local economies. What we learn, we share across borders, building a common body of practice."},
     {"num": "10", "name": "Recognised and Resourced", "icon": "seal",
      "text": "Resilient social infrastructure, built responsibly today so communities can thrive for generations to come, deserves recognition and support: from local and regional government in planning, regulation and funding, and from investors who value it as a public good, not a private bet."},
 ]
@@ -1041,11 +1115,8 @@ def page_home():
   <div class="container hero-grid">
     <div class="hero-copy">
       <span class="eyebrow">A grassroots global movement</span>
-      <!-- The wordmark stays as the logo lockup in the header; the H1 carries
-           the phrase people actually search for. .hero-wordmark keeps the
-           original display treatment. -->
-      <h1 class="hero-wordmark">Public and community sauna, kept as a common good</h1>
-      <p class="lede">Ten shared principles for public sauna that is safe, accessible, culturally stewarded, and rooted in the common good. Read and sign the Public Sauna-Bathing Charter.</p>
+      <h1 class="hero-wordmark">Good sauna, shared values, good for all</h1>
+      <p class="lede">The Public Sauna-Bathing Charter sets out ten shared principles for public saunas that are safe, accessible, culturally stewarded and rooted in their communities. Read it and add your name.</p>
       <div class="hero-actions">
         <a href="/signatories#sign" class="btn btn-primary">Sign the Charter</a>
         <a href="/charter#principles" class="btn btn-outline-light">Read the Principles</a>
@@ -1118,9 +1189,9 @@ def page_home():
       <h2>Choices made today will shape public sauna for decades</h2>
     </div>
     <div class="card-grid">
-      <div class="info-card"><h3>Decisions are being made now</h3><p>Cities, funders, and tourism organisations are starting to decide what public sauna is, what it should deliver, and how it should be run. Shared principles help those decisions rest on real practice and evidence.</p></div>
-      <div class="info-card"><h3>Sauna traditions deserve respect</h3><p>Sauna has been carried by families and communities for generations. As it spreads to new places, the Charter asks that those traditions be understood, honoured, and shared with care.</p></div>
-      <div class="info-card"><h3>Good practice should be easy to see</h3><p>As more saunas open, communities and decision-makers need a clear way to recognise places that are safe, well run, and respectful of sauna culture. The Charter gives them a common reference.</p></div>
+      <div class="info-card"><h3>Cities and funders are deciding now</h3><p>Cities, funders and tourism organisations are starting to decide what public sauna is, what it should offer and how it should be run. Shared principles give them a starting point drawn from the people who keep sauna going.</p></div>
+      <div class="info-card"><h3>Sauna traditions deserve respect</h3><p>Sauna has been carried by families and communities for generations. As it spreads to new places, the Charter asks that those traditions be understood, honoured and shared with care.</p></div>
+      <div class="info-card"><h3>Good intentions should be easy to see</h3><p>As more saunas open, signing the Charter is a way for saunas, organisations and individuals to show what they stand for. It gives communities and decision-makers a shared reference for what good public sauna can look like.</p></div>
     </div>
   </div>
 </section>'''
@@ -1129,20 +1200,17 @@ def page_home():
   <div class="container">
     <div class="section-head">
       <span class="eyebrow">The evidence</span>
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;">
-        <h2 style="margin:0;">The benefits run deep</h2>
-        <img src="/images/icons/thumbs-up.png" alt="" style="width:92px; height:92px; flex-shrink:0;" loading="lazy">
-      </div>
+      <img src="/images/icons/thumbs-up.png" alt="" aria-hidden="true" style="width:92px; height:92px; display:block; margin-bottom:8px;" loading="lazy">
+      <h2 style="margin:0;">The benefits run deep</h2>
       <p class="lede" style="margin-top:14px;">Sauna supports body, mind, and community. That is why how public sauna grows matters, and why the Charter asks for care in the way it is built and run.</p>
     </div>
-    <ul class="is-list check-mint list-spaced" style="margin-top:6px; max-width:70ch;">
-      <li><span><strong>Physical health.</strong> Regular sauna use is linked to lower cardiovascular mortality, and the benefit grows the more often people go.<sup>1</sup></span></li>
-      <li><span><strong>Mental health and wellbeing.</strong> In a large study in northern Sweden, sauna bathers reported better mental health, more energy, and less pain, with mental health scores rising the more often they bathed.<sup>2</sup></span></li>
-      <li><span><strong>Rest and connection.</strong> Regular bathers describe sauna as a place to recover mentally and to be with others, alongside the physical benefits.<sup>3</sup></span></li>
-      <li><span><strong>Belonging.</strong> Frequent sauna use is linked to greater health and wellbeing, and part of that benefit comes from a stronger sense of belonging.<sup>4</sup></span></li>
-      <li><span><strong>Local value.</strong> Cities already invest in pools and rinks for health and community. Well-run public saunas offer the same kind of value, close to home and open to all. <em>Case studies coming soon.</em></span></li>
-    </ul>
-    <p class="small" style="margin-top:16px; opacity:0.85;">Sources: (1) Laukkanen et al., <em>BMC Medicine</em>, 2018. (2) Engstr&ouml;m, H&auml;gglund et al., <em>International Journal of Circumpolar Health</em>, 2024. (3) Engstr&ouml;m, Wiell, H&auml;gglund &amp; Lennkvist, <em>International Journal of Circumpolar Health</em>, 2026. (4) Newson, McGrath et al., <em>Social Science &amp; Medicine</em>, 2026.</p>
+    <div class="benefits-grid">
+      <div class="benefit-card"><h3>Physical health</h3><p>Regular sauna use is linked to lower cardiovascular mortality, and the benefit grows the more often people go.</p><p class="source">Laukkanen et al., <em>BMC Medicine</em>, 2018</p></div>
+      <div class="benefit-card"><h3>Mental health and wellbeing</h3><p>In a large study in northern Sweden, sauna bathers reported better mental health, more energy, and less pain, with mental health scores rising the more often they bathed.</p><p class="source">Engstr&ouml;m, H&auml;gglund et al., <em>International Journal of Circumpolar Health</em>, 2024</p></div>
+      <div class="benefit-card"><h3>Rest and connection</h3><p>Regular bathers describe sauna as a place to recover mentally and to be with others, alongside the physical benefits.</p><p class="source">Engstr&ouml;m, Wiell, H&auml;gglund &amp; Lennkvist, <em>International Journal of Circumpolar Health</em>, 2026</p></div>
+      <div class="benefit-card"><h3>Belonging</h3><p>Frequent sauna use is linked to greater health and wellbeing, and part of that benefit comes from a stronger sense of belonging.</p><p class="source">Newson, McGrath et al., <em>Social Science &amp; Medicine</em>, 2026</p></div>
+      <div class="benefit-card"><h3>Local value</h3><p>Cities already invest in pools and rinks for health and community. Well-run public saunas offer the same kind of value, close to home and open to all.</p><p class="source">Case studies coming soon.</p></div>
+    </div>
   </div>
 </section>'''
 
@@ -1215,7 +1283,7 @@ def page_charter():
       <a href="/signatories#sign" class="btn btn-primary">Sign the Charter</a>
       <a href="{CHARTER_DRIVE_FOLDER_URL}" class="btn btn-outline-dark" target="_blank" rel="noopener">Download PDF</a>
     </div>
-    <p class="small muted" style="margin-top:14px;">Version 1.0, August 19, 2026. Available in other languages soon.</p>
+    <p class="small muted" style="margin-top:14px;">Version 1.0, August 19, 2026. Translations in progress.</p>
     <div style="margin-top:22px; display:flex; gap:22px; flex-wrap:wrap;">
       <a href="/faqs" style="text-decoration:underline; font-weight:700; font-size:0.92rem;">Read the FAQs&nbsp;&rarr;</a>
       <a href="{OPEN_COLLECTIVE_URL}" style="text-decoration:underline; font-weight:700; font-size:0.92rem;">Support our work&nbsp;&rarr;</a>
@@ -1242,7 +1310,7 @@ def page_charter():
         # each principle individually crawlable and gives search engines jump
         # links into the page. Styling is unchanged -- .movement-title already
         # sets its own size and weight.
-        return f'''<h2 class="movement-title"><span class="bar"></span><span class="tag">{range_label} &middot; {tag}</span><span class="sub">&ndash; {sub}</span></h2>'''
+        return f'''<h2 class="movement-title"><span class="bar"></span><span class="tag">{range_label} &middot; {tag}:</span><span class="sub">{sub}</span></h2>'''
 
     RANGE_LABELS = {"Practice": "01&ndash;03", "Keeping": "04&ndash;06", "Tending": "07&ndash;08", "Stewardship": "09&ndash;10"}
 
@@ -1292,7 +1360,7 @@ def page_charter():
 
     HOW_SIGNING_STEPS = [
         ("Read the Charter", "Get to know the ten principles and talk them through with your team, board, or council."),
-        ("Find a reference", "Ask an existing signatory, a person or an organisation, for a few words of support. We can help if you don&rsquo;t know anyone yet."),
+        ("Find a reference", f'Ask an existing signatory, either a person or an organisation, to support your signature. You&rsquo;ll name them on the form, and they can send a short letter or note of support if they like. A handwritten note is fine. If you don&rsquo;t know anyone yet, contact us at <a href="mailto:{CONTACT_EMAIL}" style="text-decoration:underline; font-weight:700;">{CONTACT_EMAIL}</a> and we&rsquo;ll help you find someone.'),
         ("Complete the questionnaire", "The form has three parts: Commitment, Contribution, and Consent and Affirmation."),
         ("Welcome", "The founding stewards review applications together, two to four times a year. Once confirmed, you join the signatories and the wider network, and we check in on your commitments as your work grows."),
     ]
@@ -1401,7 +1469,7 @@ def page_signatories():
 
     BEFORE_YOU_BEGIN = [
         'Talk it through with your team, board, or council.',
-        'Ask an existing signatory for a few words of support. <a href="#list" style="text-decoration:underline; font-weight:700;">Find a signatory&nbsp;&rarr;</a>',
+        f'<strong>Find a reference.</strong> Ask an existing signatory, either a person or an organisation, to support your signature. You&rsquo;ll name them on the form, and they can send a short letter or note of support if they like. A handwritten note is fine. If you don&rsquo;t know anyone yet, contact us at <a href="mailto:{CONTACT_EMAIL}" style="text-decoration:underline; font-weight:700;">{CONTACT_EMAIL}</a> and we&rsquo;ll help you find someone. <a href="#list" style="text-decoration:underline; font-weight:700;">Find a signatory&nbsp;&rarr;</a>',
         'Draft your commitments first. The form doesn&rsquo;t save as you go.',
     ]
     before_you_begin_html = "".join(f'<li><span>{item}</span></li>' for item in BEFORE_YOU_BEGIN)
@@ -1471,13 +1539,14 @@ def page_signatories():
         fetched at page load now, so a tile can't break after it ships.
         """
         slug = _signatory_slug(s["name"])
+        # An individual's picture is a portrait, so it is described by name.
+        alt = f'{s["name"]} logo' if s.get("signed_by") else s["name"]
+        dark = " signatory-logo--dark" if _order_key(s["name"]) in SIGNATORY_DARK_LOGOS else ""
         for ext in ("png", "jpg", "jpeg", "svg", "webp"):
             rel = f"images/signatories/{slug}.{ext}"
             if os.path.exists(os.path.join(ROOT, rel)):
-                return (f'<div class="logo-tile" style="width:80px; height:80px; padding:4px; overflow:hidden;">'
-                        f'<img src="/{rel}" alt="{s["name"]} logo" loading="lazy" '
-                        f'style="max-width:100%; max-height:100%; object-fit:contain;">'
-                        f'</div>')
+                return (f'<div class="logo-tile signatory-logo{dark}">'
+                        f'<img src="/{rel}" alt="{alt}" loading="lazy"></div>')
         # Uploaded through the form but not yet committed here. Say so, rather
         # than silently showing initials -- that silence is exactly what made
         # the old favicon breakage invisible.
@@ -1530,23 +1599,17 @@ def page_signatories():
             stem, dot, ext = fn.rpartition(".")
             if dot and ext.lower() in ("png", "jpg", "jpeg", "svg", "webp"):
                 _logo_map.setdefault(stem, f"/images/signatories/{fn}")
-    # The live feed Worker returns signatories with no sign-up date on them,
-    # so it cannot order them itself -- and because js/signatories-feed.js
-    # replaces the whole grid, whatever order it returns would otherwise
-    # override the one built here. So the build hands over the order it
-    # worked out from the sheet's Timestamp column, as a list of normalised
-    # names. Anyone the feed knows about who wasn't in this build is new by
-    # definition, and sorts to the end, which is where "earliest first" puts
-    # them anyway.
     def card_key(s):
         # A split card shares its organisation's name, so the name alone can't
         # tell the two apart; the signer's name makes the key unique.
         return (_order_key(s["name"] + " " + s["signed_by"]) if s.get("split_of")
                 else _order_key(s["name"]))
 
-    signatory_order_script = (
-        "<script>window.SIGNATORY_ORDER = "
-        + json.dumps([card_key(s) for s in SIGNATORIES], ensure_ascii=False)
+    # The same corrections the build applied, for the live feed to apply.
+    signatory_fixes_script = (
+        "<script>window.SIGNATORY_FIXES = "
+        + json.dumps({"names": SIGNATORY_NAME_FIXES, "cards": SIGNATORY_CARD_FIXES,
+                      "darkLogos": SIGNATORY_DARK_LOGOS}, ensure_ascii=False)
         + ";</script>"
     )
 
@@ -1600,7 +1663,8 @@ def page_signatories():
 
     if SIGNATORIES:
         empty_message = "No signatories match your search yet. Try another filter, or sign up for news to hear when new signatories join."
-        list_html = f'''<div class="filter-bar">
+        list_html = f'''<p class="signing-note">Signing is a public commitment to the Charter&rsquo;s principles. It is not a certification or endorsement.</p>
+    <div class="filter-bar">
       <span id="signatoryFilterLabel">Filter by role</span>
       <div class="filter-chips" id="signatoryFilters">
         <button type="button" class="filter-chip active" data-category="">All</button>
@@ -1622,7 +1686,7 @@ def page_signatories():
       <span class="eyebrow">Signatories</span>
       <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;">
         <h2 style="margin:0;">The people making it happen</h2>
-        <img src="/images/icons/thumbs-up.png" alt="" style="width:67px; height:67px; flex-shrink:0;" loading="lazy">
+        <img src="/images/icons/thumbs-up.png" alt="" aria-hidden="true" style="width:67px; height:67px; flex-shrink:0;" loading="lazy">
       </div>
       <p class="lede muted" style="margin-top:14px;">These are the operators, communities, and advocates who have committed to public sauna as a common good. Find someone near you, or someone doing work like yours.</p>
       <p class="small muted" style="margin-top:10px;">We&rsquo;re open for new signatories right now. <a href="#sign" style="text-decoration:underline; font-weight:700;">Sign the Charter&nbsp;&rarr;</a></p>
@@ -1687,12 +1751,12 @@ def page_signatories():
 </section>'''
 
     body = (signatories_header + sign + directory + support + regional_partners
-            + signatory_order_script + signatory_splits_script + signatory_logos_script
+            + signatory_fixes_script + signatory_splits_script + signatory_logos_script
             + signatory_categories_script)
     write("signatories.html", layout(
         "Who Has Signed the Charter | Sauna for All",
-        "Community sauna operators, researchers, designers and advocates in nine "
-        "countries have signed the Public Sauna-Bathing Charter. Add your name.",
+        "Community sauna operators, researchers, designers and advocates around the "
+        "world have signed the Public Sauna-Bathing Charter. Add your name.",
         "signatories", body, path="/signatories",
         share_image="/images/photos/sauna-for-all-signatories-hero.jpg"))
 

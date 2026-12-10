@@ -45,9 +45,11 @@ document.addEventListener('DOMContentLoaded', function () {
     var logos = window.SIGNATORY_LOGOS || {};
     var logoPath = logos[slugify(s.name)];
     if (logoPath) {
-      return '<div class="logo-tile" style="width:80px; height:80px; padding:4px; overflow:hidden;">' +
-        '<img src="' + escapeHtml(logoPath) + '" alt="' + escapeHtml(s.name + ' logo') + '" loading="lazy" ' +
-        'style="max-width:100%; max-height:100%; object-fit:contain;">' +
+      var dark = (FIXES.darkLogos || []).indexOf(orderKey(s.name)) !== -1 ? ' signatory-logo--dark' : '';
+      // An individual's picture is a portrait, so it is described by name.
+      var alt = s.signedBy ? s.name + ' logo' : s.name;
+      return '<div class="logo-tile signatory-logo' + dark + '">' +
+        '<img src="' + escapeHtml(logoPath) + '" alt="' + escapeHtml(alt) + '" loading="lazy">' +
         '</div>';
     }
     return '<div class="logo-tile" style="width:80px; height:80px; border-radius:50%; border:none; background:var(--light-blue); font-size:0.85rem; font-weight:800; color:var(--green-dark);">' + escapeHtml(initials) + '</div>';
@@ -59,7 +61,9 @@ document.addEventListener('DOMContentLoaded', function () {
     greatbritain: 'United Kingdom', unitedkingdom: 'United Kingdom',
     unitedkingdomofgreatbritainandnorthernireland: 'United Kingdom',
     us: 'United States', usa: 'United States', unitedstates: 'United States',
-    unitedstatesofamerica: 'United States', america: 'United States'
+    unitedstatesofamerica: 'United States', america: 'United States',
+    netherlands: 'Netherlands', thenetherlands: 'Netherlands',
+    england: 'United Kingdom', wales: 'United Kingdom'
   };
   function normalizeCountry(country) {
     var c = String(country == null ? '' : country).trim().replace(/^[.,]+|[.,]+$/g, '');
@@ -96,28 +100,48 @@ document.addEventListener('DOMContentLoaded', function () {
     return (name || '').toLowerCase().replace(/[^0-9a-zÀ-ɏ]+/g, '');
   }
 
-  // The feed returns signatories with no sign-up date attached, so it can't
-  // order them itself -- and since this file replaces the whole grid, its
-  // order would otherwise win. build.py works the order out from the
-  // sheet's Timestamp column and leaves it in window.SIGNATORY_ORDER, so
-  // the live refresh reproduces it instead of overriding it. Anyone the
-  // feed knows about who wasn't in the last build has signed since, so they
-  // belong after everyone else -- which is exactly where an unknown name
-  // lands here.
-  function orderBySignupDate(list) {
-    var order = window.SIGNATORY_ORDER;
-    if (!Array.isArray(order) || !order.length) return list;
-    var rank = {};
-    order.forEach(function (key, i) { if (!(key in rank)) rank[key] = i; });
-    return list
-      .map(function (s, i) {
-        // Split cards carry their own key (they share their organisation's
-        // name, so the name can't identify them); everything else keys by name.
-        var r = rank[s._key || orderKey(s.name)];
-        return { s: s, rank: r === undefined ? order.length : r, i: i };
-      })
-      .sort(function (a, b) { return a.rank - b.rank || a.i - b.i; })
-      .map(function (e) { return e.s; });
+  // build.py writes its corrections to names, links, categories and quotes
+  // into the page as window.SIGNATORY_FIXES. The feed sends the sheet as it
+  // was typed, so the same corrections are applied here.
+  var FIXES = window.SIGNATORY_FIXES || { names: {}, cards: {}, darkLogos: [] };
+
+  function fixSignatory(s) {
+    var out = {};
+    Object.keys(s).forEach(function (k) { out[k] = s[k]; });
+    var typed = String(s.name || '').trim().toLowerCase();
+    out.name = FIXES.names[typed] || s.name;
+    var signedBy = String(s.signedBy || '');
+    Object.keys(FIXES.names).forEach(function (key) {
+      var at = signedBy.toLowerCase().indexOf(key);
+      if (at !== -1) signedBy = signedBy.slice(0, at) + FIXES.names[key] + signedBy.slice(at + key.length);
+    });
+    out.signedBy = signedBy;
+    if (/^https?:\/\/(na|n\/a|none)\/?$/i.test(out.url || '')) out.url = '#';
+    var fix = FIXES.cards[orderKey(out.name)] || {};
+    if (fix.url) out.url = fix.url;
+    if (fix.categories) out.categories = fix.categories;
+    var quote = out.commitment || '';
+    if (quote) {
+      if (fix.commitment) quote = fix.commitment;
+      (fix.replace || []).forEach(function (pair) { quote = quote.split(pair[0]).join(pair[1]); });
+      if (fix.endAfter && quote.indexOf(fix.endAfter) !== -1) {
+        quote = quote.slice(0, quote.indexOf(fix.endAfter) + fix.endAfter.length);
+      }
+      out.commitment = quote;
+    }
+    return out;
+  }
+
+  // Mirrors _alpha_key() in build.py: alphabetical, ignoring case and accents.
+  function alphaKey(name) {
+    return String(name || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  }
+  function orderByName(list) {
+    function compare(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+    return list.slice().sort(function (a, b) {
+      return compare(alphaKey(a.name), alphaKey(b.name)) ||
+        compare(alphaKey(a.signedBy), alphaKey(b.signedBy));
+    });
   }
 
   // Re-applies the splits build.py made. The feed groups everyone from one
@@ -191,6 +215,7 @@ document.addEventListener('DOMContentLoaded', function () {
     .then(function (r) { return r.json(); })
     .then(function (data) {
       if (!data) return;
+      if (Array.isArray(data.signatories)) data.signatories = data.signatories.map(fixSignatory);
 
       if (counterSection && typeof data.count === 'number') {
         var sEl = document.getElementById('statSignatories');
@@ -209,7 +234,7 @@ document.addEventListener('DOMContentLoaded', function () {
       }
 
       if (grid && Array.isArray(data.signatories)) {
-        grid.innerHTML = orderBySignupDate(applySplits(data.signatories)).map(renderCard).join('');
+        grid.innerHTML = orderByName(applySplits(data.signatories)).map(renderCard).join('');
         // Re-run the filter/search wiring from main.js now that the grid
         // has an entirely new set of .signatory-card elements -- it reads
         // the DOM fresh each call, so this is safe to call repeatedly.
