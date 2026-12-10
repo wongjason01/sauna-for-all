@@ -1238,7 +1238,7 @@ def page_home():
 </section>'''
 
     # The "Next event" strip sits first, directly under the header.
-    body = next_event_strip() + hero + counter + photo_band + charter_summary + why_now + evidence + who_we_are + newsletter
+    body = next_event_strip() + hero + counter + photo_band + charter_summary + why_now + evidence + who_we_are + as_seen_in() + newsletter
     # Organization schema: what ties scattered brand mentions -- Instagram,
     # LinkedIn, Substack, Open Collective -- back to this site.
     organization_schema = {
@@ -2220,13 +2220,36 @@ def page_faqs():
 # treats the same as "feed unreachable" and shows the spec's empty state.
 NEWS_FEED_ENDPOINT = ""
 
-# SPEC.md 7.5: logos live in a "Press logos" Drive folder (not yet shared)
-# with an accompanying "Press links" sheet mapping each to its article.
-# The section stays hidden until at least three exist, so an empty list
-# here is the correct default, not a placeholder to fill by hand later --
-# it should come from that folder once it exists.
-PRESS_LOGOS = []  # [{"name": ..., "logo_url": ..., "article_url": ...}, ...]
-ALL_COVERAGE_URL = ""  # SPEC.md Section 4: [ADD LINK]
+# "As seen in" (News and Home): publications that have covered Sauna for All,
+# each linking to its article. Drop a logo at images/press/<file>.svg (or
+# .png) and it replaces the publication's name on the next build.
+PRESS_COVERAGE = [
+    ("spa-business", "Spa Business",
+     "https://www.spabusiness.com/wellness-news/Public-Sauna-Bathing-Charter-launches-ahead-of-International-Sauna-Congress-as-sector-expands/363667"),
+    ("saunanews", "SaunaNews",
+     "https://www.saunanews.com/article/sauna-for-all-public-sauna-charter-international-sauna-congress-oslo"),
+    ("saunatimes", "SaunaTimes",
+     "https://www.saunatimes.com/sauna-culture/sauna-for-all/"),
+    ("poolbiz", "poolbiz.eu",
+     "https://poolbiz.eu/shared-heat-finnish-sauna-culture-public-revival/"),
+]
+
+
+def as_seen_in():
+    items = ""
+    for slug, name, url in PRESS_COVERAGE:
+        logo = next((f"images/press/{slug}.{ext}" for ext in ("svg", "png")
+                     if os.path.isfile(os.path.join(ROOT, "images", "press", f"{slug}.{ext}"))), "")
+        inner = (f'<img src="/{logo}" alt="{name}">' if logo
+                 else f'<span class="as-seen-in__name">{name}</span>')
+        items += (f'<li><a href="{url}" target="_blank" rel="noopener" '
+                  f'aria-label="{name} (opens in a new tab)">{inner}</a></li>')
+    return f'''<section class="as-seen-in" aria-label="As seen in">
+  <div class="container">
+    <p class="as-seen-in__label">As seen in</p>
+    <ul class="as-seen-in__list">{items}</ul>
+  </div>
+</section>'''
 
 def page_news():
     news_header = f'''<section class="section bg-cream" style="padding-bottom:0;" id="news-header">
@@ -2285,25 +2308,7 @@ def page_news():
   </div>
 </section>'''
 
-    featured = ""
-    if len(PRESS_LOGOS) >= 3:
-        logos_html = "".join(
-            f'<a href="{p["article_url"]}" class="logo-tile press-logo" target="_blank" rel="noopener">'
-            f'<img src="{p["logo_url"]}" alt="{p["name"]}" style="max-width:100%; max-height:100%; object-fit:contain;"></a>'
-            for p in PRESS_LOGOS)
-        coverage_link = (f'<a href="{ALL_COVERAGE_URL}" style="text-decoration:underline; font-weight:700;">See all coverage&nbsp;&rarr;</a>'
-                          if ALL_COVERAGE_URL else "")
-        featured = f'''<section class="section bg-cream" id="featured">
-  <div class="container">
-    <div class="section-head">
-      <h2>As featured in</h2>
-    </div>
-    <div class="logo-row">{logos_html}</div>
-    {coverage_link}
-  </div>
-</section>'''
-
-    body = news_header + updates + news_newsletter + featured
+    body = news_header + updates + as_seen_in() + news_newsletter
     # Article schema per post, so each one can stand on its own in search
     # rather than only as part of the index page.
     article_schema = [

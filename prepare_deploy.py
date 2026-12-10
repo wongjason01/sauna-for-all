@@ -169,17 +169,19 @@ def main():
         shutil.copyfile(src_path, dest_path)
         print(f"copied dist/{rel_path}")
 
-    # Signatory logos are copied wholesale rather than listed one by one: a new
-    # signatory's logo should ship just by being dropped into the folder, with
+    # Signatory and press logos are copied wholesale rather than listed one by
+    # one: a new logo should ship just by being dropped into its folder, with
     # no second edit here to forget. Everything in there is referenced by
-    # definition -- build.py only emits a tile for a file it found.
-    logo_dir = os.path.join(ROOT, "images", "signatories")
-    if os.path.isdir(logo_dir):
+    # definition -- build.py only emits an image for a file it found.
+    for folder in ("signatories", "press"):
+        logo_dir = os.path.join(ROOT, "images", folder)
+        if not os.path.isdir(logo_dir):
+            continue
         for name in sorted(os.listdir(logo_dir)):
             src_path = os.path.join(logo_dir, name)
             if not os.path.isfile(src_path) or name.startswith("."):
                 continue
-            rel_path = f"images/signatories/{name}"
+            rel_path = f"images/{folder}/{name}"
             dest_path = os.path.join(DIST, rel_path)
             os.makedirs(os.path.dirname(dest_path), exist_ok=True)
             shutil.copyfile(src_path, dest_path)
