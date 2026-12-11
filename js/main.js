@@ -43,121 +43,259 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }
 
-  // Signatories directory: category filter (multi-select toggle chips) + text
-  // search. Exposed as window.initSignatoryFilters so js/signatories-feed.js
-  // can re-run it after replacing #signatoriesGrid's contents with live data
-  // from the feed Worker -- the chip/search listeners themselves only need
-  // wiring up once, but the card list they filter has to be re-read fresh
-  // each time it's called, since a re-run after a live-data refresh has an
-  // entirely new set of .signatory-card elements to work with.
-  // Paging state lives out here rather than inside initSignatoryFilters
-  // because the "Show more" button is wired up exactly once, while
-  // initSignatoryFilters runs again every time the live feed swaps the
-  // cards out. If the button closed over a variable from the first run it
-  // would keep paging a set of cards that no longer exists.
-  var signatoryLimit = 0;
-  var signatoryApply = null;
+  // Signatories directory: search, role and region filters, order, count
+  // and the signatory panel. Exposed as window.initSignatoryFilters so
+  // js/signatories-feed.js can re-run it after replacing the tiles with live
+  // data. Listeners are attached once and call through `sig`, which each run
+  // points at the fresh set of tiles.
+  var sig = { apply: null, sort: null, order: 'shuffle' };
+
+  // FNV-1a: a small, stable hash, so the daily shuffle gives every visitor
+  // the same order on a given day and a new order the next.
+  function hashString(s) {
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  function todayKey() {
+    var d = new Date();
+    return d.getUTCFullYear() + '-' + (d.getUTCMonth() + 1) + '-' + d.getUTCDate();
+  }
+  function toArray(list) { return Array.prototype.slice.call(list || []); }
+  function textOf(root, sel) {
+    var el = root.querySelector(sel);
+    return el ? el.textContent : '';
+  }
+
+  function openSignatory(card, updateHash) {
+    var dialog = document.getElementById('signatoryDialog');
+    if (!card || !dialog || typeof dialog.showModal !== 'function') return false;
+    var body = dialog.querySelector('.signatory-dialog-body');
+    body.innerHTML = '';
+    var head = document.createElement('div');
+    head.className = 'signatory-dialog-head' + (card.classList.contains('signatory-card--person') ? ' is-person' : '');
+    var logo = card.querySelector('.logo-tile');
+    if (logo) head.appendChild(logo.cloneNode(true));
+    var title = document.createElement('div');
+    var name = document.createElement('h3');
+    name.className = 'signatory-dialog-name';
+    name.textContent = textOf(card, '.sig-name');
+    var country = document.createElement('p');
+    country.className = 'signatory-dialog-country';
+    country.textContent = textOf(card, '.sig-country');
+    title.appendChild(name);
+    title.appendChild(country);
+    head.appendChild(title);
+    body.appendChild(head);
+    var detail = card.querySelector('.sig-detail');
+    if (detail) {
+      var copyOfDetail = detail.cloneNode(true);
+      copyOfDetail.hidden = false;
+      body.appendChild(copyOfDetail);
+    }
+    dialog.setAttribute('aria-label', name.textContent);
+    dialog.dataset.card = card.id;
+    var copy = dialog.querySelector('.signatory-dialog-copy');
+    if (copy) copy.textContent = 'Copy link to this listing';
+    if (!dialog.open) dialog.showModal();
+    if (updateHash !== false && window.history && history.replaceState) {
+      history.replaceState(null, '', '#' + card.id);
+    }
+    return true;
+  }
+
+  // Logos arrive with very different amounts of blank margin and very
+  // different shapes. Each one is trimmed to its visible mark and then sized
+  // by shape (equal visual area), so a wide wordmark and a square badge carry
+  // similar weight. Photos of people fill the frame instead. Everything runs
+  // here in the browser; the files themselves are never changed.
+  var LOGO_AREA = 0.55; // share of the frame a square mark fills
+  function balanceLogo(img) {
+    if (img.dataset.balanced) return;
+    img.dataset.balanced = '1';
+    var tile = img.closest('.logo-tile');
+    var card = img.closest('.signatory-card');
+    if (!tile || (card && card.classList.contains('signatory-card--person'))) return;
+    var w = img.naturalWidth, h = img.naturalHeight;
+    if (!w || !h) return;
+    var scale = Math.min(1, 200 / Math.max(w, h));
+    var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+    var canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    var data;
+    try {
+      var ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, cw, ch);
+      data = ctx.getImageData(0, 0, cw, ch).data;
+    } catch (err) { return; }
+    function at(x, y) { var i = (y * cw + x) * 4; return [data[i], data[i + 1], data[i + 2], data[i + 3]]; }
+    function diff(a, b) { return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]); }
+    var corners = [at(0, 0), at(cw - 1, 0), at(0, ch - 1), at(cw - 1, ch - 1)];
+    var transparent = corners.every(function (c) { return c[3] < 24; });
+    var bg = corners[0];
+    var solid = corners.every(function (c) { return c[3] > 200 && diff(c, bg) < 48; });
+    // Corners that don't agree mean a picture rather than a mark on a plain
+    // background, so nothing is trimmed. A squarish picture fills the frame;
+    // anything wider or taller is shown whole, so no lettering is cut off.
+    if (!transparent && !solid) {
+      tile.classList.add(w / h > 0.8 && w / h < 1.25 ? 'logo-photo' : 'logo-full');
+      return;
+    }
+    var minX = cw, minY = ch, maxX = -1, maxY = -1;
+    for (var y = 0; y < ch; y++) {
+      for (var x = 0; x < cw; x++) {
+        var i = (y * cw + x) * 4;
+        var blank = transparent ? data[i + 3] < 24
+          : data[i + 3] > 200 && Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]) < 60;
+        if (!blank) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) return;
+    var bw = maxX - minX + 1, bh = maxY - minY + 1;
+    var out = document.createElement('canvas');
+    out.width = Math.max(1, Math.round(bw / scale));
+    out.height = Math.max(1, Math.round(bh / scale));
+    try {
+      out.getContext('2d').drawImage(img, minX / scale, minY / scale, bw / scale, bh / scale, 0, 0, out.width, out.height);
+      img.src = out.toDataURL('image/png');
+    } catch (err) { return; }
+    // A logo on its own coloured square keeps that colour across the frame.
+    if (!transparent) tile.style.background = 'rgb(' + bg[0] + ',' + bg[1] + ',' + bg[2] + ')';
+    var r = bw / bh;
+    var wPart = Math.sqrt(LOGO_AREA * r), hPart = Math.sqrt(LOGO_AREA / r);
+    if (wPart > 1) { wPart = 1; hPart = 1 / r; }
+    if (hPart > 1) { hPart = 1; wPart = r; }
+    img.style.width = (wPart * 100).toFixed(1) + '%';
+    img.style.height = (hPart * 100).toFixed(1) + '%';
+  }
+  function balanceLogos(root) {
+    toArray(root.querySelectorAll('.logo-tile img')).forEach(function (img) {
+      if (img.complete && img.naturalWidth) balanceLogo(img);
+      else img.addEventListener('load', function () { balanceLogo(img); }, { once: true });
+    });
+  }
 
   function initSignatoryFilters() {
-    var filterWrap = document.getElementById('signatoryFilters');
-    var searchInput = document.getElementById('signatorySearch');
     var grid = document.getElementById('signatoriesGrid');
-    if (!filterWrap || !grid) return;
-
-    var allChip = filterWrap.querySelector('.filter-chip[data-category=""]');
-    var catChips = Array.prototype.slice.call(filterWrap.querySelectorAll('.filter-chip[data-category]:not([data-category=""])'));
+    var roleSel = document.getElementById('signatoryRole');
+    if (!grid || !roleSel) return;
+    var regionSel = document.getElementById('signatoryRegion');
+    var orderSel = document.getElementById('signatoryOrder');
+    var searchInput = document.getElementById('signatorySearch');
+    var countEl = document.getElementById('signatoryCount');
     var emptyMsg = document.getElementById('signatoryEmpty');
-    var moreBtn = document.getElementById('signatoryShowMore');
-    var pageSize = parseInt(grid.dataset.pageSize, 10) || 12;
+    var dialog = document.getElementById('signatoryDialog');
+    var cards = toArray(grid.querySelectorAll('.signatory-card'));
+    if (orderSel && orderSel.parentNode) orderSel.parentNode.hidden = false;
 
-    // A fresh set of cards, or a changed filter, starts again from the top.
-    signatoryLimit = pageSize;
-
-    function activeCategories() {
-      return catChips.filter(function (c) { return c.classList.contains('active'); })
-                      .map(function (c) { return c.dataset.category; });
+    // Counts come from the tiles on the page, so they stay right after a
+    // live refresh adds someone. Options with nobody in them are hidden.
+    function refreshCounts(sel, matches) {
+      toArray(sel.options).forEach(function (opt) {
+        if (!opt.value) return;
+        var n = cards.filter(function (card) { return matches(card, opt.value); }).length;
+        opt.textContent = (opt.dataset.label || opt.value) + ' (' + n + ')';
+        opt.hidden = opt.disabled = n === 0;
+      });
     }
+    refreshCounts(roleSel, function (card, v) {
+      return (card.dataset.categories || '').split('|').indexOf(v) !== -1;
+    });
+    if (regionSel) refreshCounts(regionSel, function (card, v) { return card.dataset.region === v; });
 
-    function applyFilters() {
-      var cats = activeCategories();
+    sig.sort = function () {
+      var day = todayKey();
+      cards.map(function (card) {
+        return { card: card, key: sig.order === 'az' ? (card.dataset.name || '') : hashString(day + '|' + card.id) };
+      }).sort(function (a, b) {
+        return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+      }).forEach(function (entry) { grid.appendChild(entry.card); });
+    };
+
+    sig.apply = function () {
+      var role = roleSel.value;
+      var region = regionSel ? regionSel.value : '';
       var q = (searchInput && searchInput.value ? searchInput.value : '').trim().toLowerCase();
-      var cards = Array.prototype.slice.call(grid.querySelectorAll('.signatory-card'));
-      var matched = 0;
       var shown = 0;
       cards.forEach(function (card) {
-        var cardCats = (card.dataset.categories || '').split('|');
-        var matchesCat = cats.length === 0 || cats.some(function (c) { return cardCats.indexOf(c) !== -1; });
-        var haystack = (card.dataset.search || '').toLowerCase();
-        var matchesSearch = q === '' || haystack.indexOf(q) !== -1;
-        var show = matchesCat && matchesSearch;
-        if (show) matched++;
-        // Cards past the current limit are still matches -- they're just
-        // not on screen yet, so the count in the button stays honest.
-        var onScreen = show && shown < signatoryLimit;
-        if (onScreen) shown++;
-        card.style.display = onScreen ? '' : 'none';
+        var ok = (!role || (card.dataset.categories || '').split('|').indexOf(role) !== -1) &&
+          (!region || card.dataset.region === region) &&
+          (q === '' || (card.dataset.search || '').toLowerCase().indexOf(q) !== -1);
+        card.style.display = ok ? '' : 'none';
+        if (ok) shown++;
       });
-      if (emptyMsg) emptyMsg.style.display = matched === 0 ? 'block' : 'none';
-      if (moreBtn) {
-        var remaining = matched - shown;
-        moreBtn.hidden = remaining <= 0;
-        moreBtn.textContent = 'Show ' + Math.min(remaining, pageSize) + ' more';
+      if (emptyMsg) emptyMsg.style.display = shown ? 'none' : 'block';
+      if (countEl) {
+        countEl.textContent = shown === cards.length
+          ? cards.length + ' signatories'
+          : shown + ' of ' + cards.length + ' signatories';
       }
-    }
-    signatoryApply = applyFilters;
+    };
 
-    // Re-running this function (after a live-data refresh) would otherwise
-    // stack duplicate click/input listeners onto the same chip and search
-    // elements, since they're not recreated -- only the cards are. Guard
-    // with a data flag so listeners are attached at most once, while
-    // applyFilters() itself (which does need to see the new cards) always
-    // runs.
-    if (!filterWrap.dataset.filtersWired) {
-      if (allChip) {
-        allChip.addEventListener('click', function () {
-          catChips.forEach(function (c) { c.classList.remove('active'); });
-          allChip.classList.add('active');
-          signatoryLimit = pageSize;
-          applyFilters();
-        });
-      }
-      catChips.forEach(function (chip) {
-        chip.addEventListener('click', function () {
-          if (allChip) allChip.classList.remove('active');
-          chip.classList.toggle('active');
-          if (activeCategories().length === 0 && allChip) allChip.classList.add('active');
-          signatoryLimit = pageSize;
-          applyFilters();
-        });
+    if (!roleSel.dataset.wired) {
+      roleSel.addEventListener('change', function () { sig.apply(); });
+      if (regionSel) regionSel.addEventListener('change', function () { sig.apply(); });
+      if (orderSel) orderSel.addEventListener('change', function () { sig.order = orderSel.value; sig.sort(); });
+      if (searchInput) searchInput.addEventListener('input', function () { sig.apply(); });
+
+      // The grid element survives a live refresh (only its contents are
+      // replaced), so one delegated listener covers every tile.
+      grid.addEventListener('click', function (e) {
+        var button = e.target.closest && e.target.closest('.sig-open');
+        if (button) openSignatory(button.closest('.signatory-card'));
       });
-      if (searchInput) {
-        searchInput.addEventListener('input', function () {
-          signatoryLimit = pageSize;
-          applyFilters();
-        });
-      }
-      if (moreBtn) {
-        moreBtn.addEventListener('click', function () {
-          var before = grid.querySelectorAll('.signatory-card:not([style*="display: none"])').length;
-          signatoryLimit += pageSize;
-          if (signatoryApply) signatoryApply();
-          // Send keyboard and screen-reader users to the first card that
-          // just appeared, rather than leaving focus on a button that may
-          // have vanished.
-          var cards = Array.prototype.slice.call(grid.querySelectorAll('.signatory-card'))
-            .filter(function (c) { return c.style.display !== 'none'; });
-          var next = cards[before];
-          var link = next && next.querySelector('.signatory-name-link');
-          if (link) {
-            if (!link.hasAttribute('tabindex') && link.tagName !== 'A') link.setAttribute('tabindex', '-1');
-            link.focus();
+      if (dialog) {
+        dialog.querySelector('.signatory-dialog-close').addEventListener('click', function () { dialog.close(); });
+        dialog.addEventListener('click', function (e) { if (e.target === dialog) dialog.close(); });
+        dialog.addEventListener('close', function () {
+          var id = dialog.dataset.card;
+          if (window.history && history.replaceState && location.hash === '#' + id) {
+            history.replaceState(null, '', location.pathname + location.search);
           }
+          var card = id && document.getElementById(id);
+          var button = card && card.querySelector('.sig-open');
+          if (button) button.focus();
         });
+        var copy = dialog.querySelector('.signatory-dialog-copy');
+        if (copy) {
+          copy.addEventListener('click', function () {
+            var url = location.origin + location.pathname + '#' + dialog.dataset.card;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(url).then(function () { copy.textContent = 'Link copied'; },
+                function () { copy.textContent = url; });
+            } else {
+              copy.textContent = url;
+            }
+          });
+        }
       }
-      filterWrap.dataset.filtersWired = '1';
+      // Following a listing link from elsewhere on the page opens it too.
+      window.addEventListener('hashchange', function () {
+        if (!/^#sig-/.test(location.hash)) return;
+        var target = document.getElementById(location.hash.slice(1));
+        if (target && grid.contains(target)) openSignatory(target, false);
+      });
+      roleSel.dataset.wired = '1';
     }
 
-    applyFilters();
+    sig.sort();
+    sig.apply();
+    balanceLogos(grid);
+
+    // A shared link such as /signatories#sig-kamu-sauna opens that listing.
+    if (dialog && !dialog.open && /^#sig-/.test(location.hash)) {
+      var target = document.getElementById(location.hash.slice(1));
+      if (target && grid.contains(target)) {
+        target.scrollIntoView({ block: 'center' });
+        openSignatory(target, false);
+      }
+    }
   }
   window.initSignatoryFilters = initSignatoryFilters;
   initSignatoryFilters();

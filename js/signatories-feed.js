@@ -52,7 +52,7 @@ document.addEventListener('DOMContentLoaded', function () {
         '<img src="' + escapeHtml(logoPath) + '" alt="' + escapeHtml(alt) + '" loading="lazy">' +
         '</div>';
     }
-    return '<div class="logo-tile" style="width:80px; height:80px; border-radius:50%; border:none; background:var(--light-blue); font-size:0.85rem; font-weight:800; color:var(--green-dark);">' + escapeHtml(initials) + '</div>';
+    return '<div class="logo-tile signatory-badge" aria-hidden="true">' + escapeHtml(initials) + '</div>';
   }
 
   // Mirrors _COUNTRY_ALIASES / _normalize_country in build.py.
@@ -80,6 +80,23 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!parts.length) return '';
     parts[parts.length - 1] = normalizeCountry(parts[parts.length - 1]);
     return parts.join(', ');
+  }
+
+  // Mirrors SIGNATORY_REGIONS / _REGION_OF_COUNTRY / _region_of in build.py.
+  var REGION_OF_COUNTRY = {
+    'Canada': 'Canada', 'United States': 'United States',
+    'United Kingdom': 'UK and Ireland', 'Ireland': 'UK and Ireland',
+    'Australia': 'Asia-Pacific', 'New Zealand': 'Asia-Pacific', 'Japan': 'Asia-Pacific',
+    'Singapore': 'Asia-Pacific', 'South Korea': 'Asia-Pacific', 'China': 'Asia-Pacific',
+    'Austria': 'Europe', 'Belgium': 'Europe', 'Denmark': 'Europe', 'Estonia': 'Europe',
+    'Finland': 'Europe', 'France': 'Europe', 'Germany': 'Europe', 'Iceland': 'Europe',
+    'Italy': 'Europe', 'Latvia': 'Europe', 'Lithuania': 'Europe', 'Netherlands': 'Europe',
+    'Norway': 'Europe', 'Poland': 'Europe', 'Portugal': 'Europe', 'Slovakia': 'Europe',
+    'Spain': 'Europe', 'Sweden': 'Europe', 'Switzerland': 'Europe'
+  };
+  function regionOf(country) {
+    var parts = String(country == null ? '' : country).split(',');
+    return REGION_OF_COUNTRY[normalizeCountry(parts[parts.length - 1])] || 'Elsewhere';
   }
 
   // Distinct countries across the signatories, counted after folding the
@@ -189,26 +206,36 @@ document.addEventListener('DOMContentLoaded', function () {
     return (cats || []).map(function (c) { return '<span class="category-pill">' + escapeHtml(c) + '</span>'; }).join('');
   }
 
+  // Mirrors signatory_card() and card_id() in build.py -- change together.
   function renderCard(s) {
-    // Mapped once, so the filter attribute and the visible pill can't drift.
+    // Mapped once, so the filter attribute and the role shown can't drift.
     var cats = mapCategories(s.categories);
-    var catsAttr = cats.join('|');
-    var searchAttr = [s.name, s.signedBy || '', s.country || ''].join(' ');
+    var country = tidyCountry(s.country);
+    var id = 'sig-' + (s._key
+      ? slugify(s.name + ' ' + String(s.signedBy || '').replace(/^Signed by /, ''))
+      : slugify(s.name));
+    var searchAttr = [s.name, s.signedBy || '', country].join(' ');
     var hasUrl = s.url && s.url !== '#';
-    // Wrapped in an <h3>, matching build.py's signatory_card -- the names
-    // are the page's long tail of brand searches.
-    var nameInner = hasUrl
-      ? '<a href="' + escapeHtml(s.url) + '" class="signatory-name-link" target="_blank" rel="noopener">' + escapeHtml(s.name) + '</a>'
-      : '<span class="signatory-name-link">' + escapeHtml(s.name) + '</span>';
-    var nameHtml = '<h3 class="signatory-name">' + nameInner + '</h3>';
-    var signedByHtml = s.signedBy ? '<div class="small muted">' + escapeHtml(s.signedBy) + '</div>' : '';
-    var commitmentHtml = s.commitment ? '<p class="signatory-commitment">&ldquo;' + escapeHtml(s.commitment) + '&rdquo;</p>' : '';
-    return '<div class="signatory-card" data-categories="' + escapeHtml(catsAttr) + '" data-search="' + escapeHtml(searchAttr) + '" data-country="' + escapeHtml(s.country || '') + '">' +
-      '<div class="signatory-card-top"><div class="category-pills">' + categoryPills(cats) + '</div>' + logoTile(s) + '</div>' +
-      nameHtml + signedByHtml +
-      '<div class="signatory-country">' + escapeHtml(tidyCountry(s.country)) + '</div>' +
-      commitmentHtml +
-      '</div>';
+    var signed = s.signedBy ? '<p class="signatory-signed">' + escapeHtml(s.signedBy) + '</p>' : '';
+    var quote = s.commitment
+      ? '<blockquote class="signatory-commitment">&ldquo;' + escapeHtml(s.commitment) + '&rdquo;</blockquote>'
+      : '<p class="signatory-no-quote">No public commitment shared.</p>';
+    var site = hasUrl
+      ? '<p class="signatory-links"><a href="' + escapeHtml(s.url) + '" target="_blank" rel="noopener">Visit website&nbsp;&#8599;</a></p>'
+      : '';
+    return '<article class="signatory-card' + (s.signedBy ? '' : ' signatory-card--person') + '"' +
+      ' id="' + escapeHtml(id) + '"' +
+      ' data-categories="' + escapeHtml(cats.join('|')) + '"' +
+      ' data-search="' + escapeHtml(searchAttr) + '"' +
+      ' data-region="' + escapeHtml(regionOf(s.country)) + '"' +
+      ' data-name="' + escapeHtml(alphaKey(s.name)) + '">' +
+      logoTile(s) +
+      '<h3 class="sig-name" title="' + escapeHtml(s.name) + '">' + escapeHtml(s.name) + '</h3>' +
+      '<p class="sig-country">' + escapeHtml(country) + '</p>' +
+      '<button type="button" class="sig-open" aria-haspopup="dialog" aria-label="' + escapeHtml('Open listing: ' + s.name) + '"></button>' +
+      '<div class="sig-detail" hidden><div class="category-pills">' + categoryPills(cats) + '</div>' +
+        signed + quote + site + '</div>' +
+      '</article>';
   }
 
   fetch(endpoint)

@@ -118,6 +118,24 @@ CATEGORY_MAP = {
     "practitioner (traditional, ritual, aufguss, or other sauna practitioner)": "Practitioner",
 }
 
+# Region filter on the directory. A country not listed here falls under
+# "Elsewhere", which only shows as a filter once someone is in it. Mirrored by
+# regionOf() in js/signatories-feed.js -- change both together.
+SIGNATORY_REGIONS = ["Canada", "United States", "UK and Ireland", "Europe", "Asia-Pacific", "Elsewhere"]
+_REGION_OF_COUNTRY = {
+    "Canada": "Canada",
+    "United States": "United States",
+    "United Kingdom": "UK and Ireland",
+    "Ireland": "UK and Ireland",
+    "Australia": "Asia-Pacific", "New Zealand": "Asia-Pacific", "Japan": "Asia-Pacific",
+    "Singapore": "Asia-Pacific", "South Korea": "Asia-Pacific", "China": "Asia-Pacific",
+    "Austria": "Europe", "Belgium": "Europe", "Denmark": "Europe", "Estonia": "Europe",
+    "Finland": "Europe", "France": "Europe", "Germany": "Europe", "Iceland": "Europe",
+    "Italy": "Europe", "Latvia": "Europe", "Lithuania": "Europe", "Netherlands": "Europe",
+    "Norway": "Europe", "Poland": "Europe", "Portugal": "Europe", "Slovakia": "Europe",
+    "Spain": "Europe", "Sweden": "Europe", "Switzerland": "Europe",
+}
+
 SIGNATORY_FILTERS = [
     "Operators and Keepers",
     "Sauna Organisations and Networks",
@@ -263,6 +281,9 @@ def _tidy_country(raw):
         return ""
     parts[-1] = _normalize_country(parts[-1])
     return ", ".join(parts)
+
+def _region_of(country):
+    return _REGION_OF_COUNTRY.get(_normalize_country((country or "").split(",")[-1]), "Elsewhere")
 
 def _country_of(record):
     """Data is stored as 'City, Country' (or just 'Country') -- the stat
@@ -1553,32 +1574,38 @@ def page_signatories():
         if s.get("logo_upload"):
             _missing_logos.append((s["name"], slug, s["logo_upload"]))
         initials = _initials(s["name"])
-        return (f'<div class="logo-tile" style="width:80px; height:80px; border-radius:50%; border:none; '
-                f'background:var(--light-blue); font-size:0.85rem; font-weight:800; '
-                f'color:var(--green-dark);">{initials}</div>')
+        return f'<div class="logo-tile signatory-badge" aria-hidden="true">{initials}</div>'
+
+    def card_id(s):
+        # A split card shares its organisation's name, so the signer's name
+        # is added to keep its id unique. Mirrored in js/signatories-feed.js.
+        if s.get("split_of"):
+            return "sig-" + _signatory_slug(s["name"] + " " + s["signed_by"].replace("Signed by ", "", 1))
+        return "sig-" + _signatory_slug(s["name"])
 
     def signatory_card(s):
+        """One tile: logo, name and country, the same size for everyone.
+        Role, signer, commitment and website sit in a hidden block that
+        js/main.js shows in a panel. Mirrored by renderCard() in
+        js/signatories-feed.js -- change both together."""
         cats_attr = "|".join(s["categories"])
         search_attr = f'{s["name"]} {s.get("signed_by", "")} {s["country"]}'
-        commitment_html = (f'<p class="signatory-commitment">&ldquo;{s["commitment"]}&rdquo;</p>'
-                            if s["commitment"] else "")
-        signed_by_html = f'<div class="small muted">{s["signed_by"]}</div>' if s.get("signed_by") else ""
-        # Each signatory name is an H3, which turns the directory into a long
-        # tail of brand searches -- Kamu Sauna, Community Sauna Network,
-        # SaunaGlo -- that can land on this page. Styling is unchanged.
-        inner = (f'<a href="{s["url"]}" class="signatory-name-link" target="_blank" rel="noopener">{s["name"]}</a>'
-                 if s["url"] and s["url"] != "#" else f'<span class="signatory-name-link">{s["name"]}</span>')
-        name_html = f'<h3 class="signatory-name">{inner}</h3>'
-        return f'''<div class="signatory-card" data-categories="{cats_attr}" data-search="{search_attr}" data-country="{s["country"]}">
-      <div class="signatory-card-top">
-        <div class="category-pills">{category_pills(s["categories"])}</div>
-        {logo_tile(s)}
-      </div>
-      {name_html}
-      {signed_by_html}
-      <div class="signatory-country">{s["country"]}</div>
-      {commitment_html}
-    </div>'''
+        person = "" if s.get("signed_by") else " signatory-card--person"
+        signed_by_html = f'<p class="signatory-signed">{s["signed_by"]}</p>' if s.get("signed_by") else ""
+        commitment_html = (f'<blockquote class="signatory-commitment">&ldquo;{s["commitment"]}&rdquo;</blockquote>'
+                           if s["commitment"] else
+                           '<p class="signatory-no-quote">No public commitment shared.</p>')
+        website_html = (f'<p class="signatory-links"><a href="{s["url"]}" target="_blank" rel="noopener">'
+                        f'Visit website&nbsp;&#8599;</a></p>' if s["url"] and s["url"] != "#" else "")
+        # The name is an H3, which turns the directory into a long tail of
+        # brand searches. The button is laid over the whole tile.
+        return f'''<article class="signatory-card{person}" id="{card_id(s)}" data-categories="{esc(cats_attr)}" data-search="{esc(search_attr)}" data-region="{esc(_region_of(s["country"]))}" data-name="{esc(_alpha_key(s["name"]))}">
+      {logo_tile(s)}
+      <h3 class="sig-name" title="{esc(s["name"])}">{s["name"]}</h3>
+      <p class="sig-country">{s["country"]}</p>
+      <button type="button" class="sig-open" aria-haspopup="dialog" aria-label="Open listing: {esc(s["name"])}"></button>
+      <div class="sig-detail" hidden><div class="category-pills">{category_pills(s["categories"])}</div>{signed_by_html}{commitment_html}{website_html}</div>
+    </article>'''
 
     signatories_html = "".join(signatory_card(s) for s in SIGNATORIES)
 
@@ -1657,26 +1684,34 @@ def page_signatories():
         + ";</script>"
     )
 
-    category_chips_html = "".join(
-        f'<button type="button" class="filter-chip" data-category="{c}">{c}</button>' for c in SIGNATORY_FILTERS
-    )
+    def select_options(values, counter, all_label):
+        out = f'<option value="">{all_label}</option>'
+        for v in values:
+            n = counter(v)
+            out += f'<option value="{v}" data-label="{v}"{"" if n else " hidden disabled"}>{v} ({n})</option>'
+        return out
+
+    role_options = select_options(
+        SIGNATORY_FILTERS, lambda c: sum(1 for s in SIGNATORIES if c in s["categories"]), "All roles")
+    region_options = select_options(
+        SIGNATORY_REGIONS, lambda r: sum(1 for s in SIGNATORIES if _region_of(s["country"]) == r), "All regions")
 
     if SIGNATORIES:
-        empty_message = "No signatories match your search yet. Try another filter, or sign up for news to hear when new signatories join."
-        list_html = f'''<p class="signing-note">Signing is a public commitment to the Charter&rsquo;s principles. It is not a certification or endorsement.</p>
-    <div class="filter-bar">
-      <span id="signatoryFilterLabel">Filter by role</span>
-      <div class="filter-chips" id="signatoryFilters">
-        <button type="button" class="filter-chip active" data-category="">All</button>
-        {category_chips_html}
-      </div>
+        empty_message = "No signatories match yet. Try another filter, or sign up for news to hear when new signatories join."
+        list_html = f'''<div class="directory-tools">
       <input type="search" id="signatorySearch" class="filter-search" placeholder="Search by name or country&hellip;" aria-label="Search signatories">
+      <label class="tool-select"><span class="visually-hidden">Role</span><select id="signatoryRole">{role_options}</select></label>
+      <label class="tool-select"><span class="visually-hidden">Region</span><select id="signatoryRegion">{region_options}</select></label>
+      <label class="tool-select" hidden><span class="visually-hidden">Order</span><select id="signatoryOrder"><option value="shuffle">Shuffled daily</option><option value="az">A to Z</option></select></label>
     </div>
-    <div class="signatories-grid" id="signatoriesGrid" data-feed-endpoint="{SIGNATORIES_FEED_ENDPOINT}" data-page-size="{SIGNATORY_PAGE_SIZE}">{signatories_html}</div>
+    <p class="directory-note"><strong id="signatoryCount" aria-live="polite">{len(SIGNATORIES)} signatories</strong> &middot; Signing is a public commitment to the Charter&rsquo;s principles. It is not a certification or endorsement.</p>
+    <div class="signatories-grid" id="signatoriesGrid" data-feed-endpoint="{SIGNATORIES_FEED_ENDPOINT}">{signatories_html}</div>
     <p class="filter-empty" id="signatoryEmpty">{empty_message}</p>
-    <div class="signatories-more">
-      <button type="button" class="btn btn-outline-dark" id="signatoryShowMore" hidden>Show more</button>
-    </div>'''
+    <dialog class="signatory-dialog" id="signatoryDialog">
+      <button type="button" class="signatory-dialog-close" aria-label="Close">&times;</button>
+      <div class="signatory-dialog-body"></div>
+      <button type="button" class="btn btn-outline-dark signatory-dialog-copy">Copy link to this listing</button>
+    </dialog>'''
     else:
         list_html = '<p class="lede muted">Our first signatories will appear here soon.</p>'
 
@@ -1750,7 +1785,9 @@ def page_signatories():
   </div>
 </section>'''
 
-    body = (signatories_header + sign + directory + support + regional_partners
+    # The directory comes first: most visitors come to browse. The header's
+    # "Sign the Charter" button still jumps straight to the form below it.
+    body = (signatories_header + directory + sign + support + regional_partners
             + signatory_fixes_script + signatory_splits_script + signatory_logos_script
             + signatory_categories_script)
     write("signatories.html", layout(
