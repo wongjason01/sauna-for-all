@@ -998,3 +998,11 @@ hr.rule{ border:none; border-top:1px solid rgba(15,77,59,0.12); margin: 40px 0; 
 .as-seen-in__name{ font-size:1.15rem; font-weight:800; }
 .as-seen-in__list img, .as-seen-in__name{ filter:grayscale(100%); opacity:0.7; transition:filter 0.2s, opacity 0.2s; }
 .as-seen-in__list a:hover img, .as-seen-in__list a:hover .as-seen-in__name{ filter:grayscale(0%); opacity:1; }
+/* Each press logo has its own shape, so each gets its own height. */
+.as-seen-in__list img[alt="Spa Business"]{ height:30px; max-width:180px; }
+.as-seen-in__list img[alt="SaunaNews"]{ height:22px; max-width:200px; }
+.as-seen-in__list img[alt="SaunaTimes"]{ height:62px; }
+.as-seen-in__list img[alt="poolbiz.eu"]{ height:34px; max-width:180px; }
+/* A date range ("21-24") needs smaller figures to fit the badge. */
+.event-date--range .event-date-day{ font-size:1.35rem; }
+.event-points + .event-block-text{ margin-top:12px; }

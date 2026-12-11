@@ -2222,7 +2222,7 @@ NEWS_FEED_ENDPOINT = ""
 
 # "As seen in" (News and Home): publications that have covered Sauna for All,
 # each linking to its article. Drop a logo at images/press/<file>.svg (or
-# .png) and it replaces the publication's name on the next build.
+# .png or .gif) and it replaces the publication's name on the next build.
 PRESS_COVERAGE = [
     ("spa-business", "Spa Business",
      "https://www.spabusiness.com/wellness-news/Public-Sauna-Bathing-Charter-launches-ahead-of-International-Sauna-Congress-as-sector-expands/363667"),
@@ -2238,7 +2238,7 @@ PRESS_COVERAGE = [
 def as_seen_in():
     items = ""
     for slug, name, url in PRESS_COVERAGE:
-        logo = next((f"images/press/{slug}.{ext}" for ext in ("svg", "png")
+        logo = next((f"images/press/{slug}.{ext}" for ext in ("svg", "png", "gif")
                      if os.path.isfile(os.path.join(ROOT, "images", "press", f"{slug}.{ext}"))), "")
         inner = (f'<img src="/{logo}" alt="{name}">' if logo
                  else f'<span class="as-seen-in__name">{name}</span>')
@@ -2478,7 +2478,9 @@ def page_contact():
 # An event with no published start time sets "all_day": True, gives "start"
 # as a bare date and "tz" as the venue's UTC offset; it counts as over at the
 # end of that day. Optional keys: "place" (venue line), "venue", "locality"
-# and "country" (in-person schema), "organizer", "blocks" (several headed
+# and "country" (in-person schema), "organizer", "end_date" (last day of a
+# multi-day all-day event), "badge_day" and "badge_sub" (text for the date
+# badge in place of the day and weekday), "blocks" (several headed
 # lists or paragraphs instead of one "list"), "zones" (omit for no time-zone
 # toggle), "price" ({"amount", "currency"}, for a paid event) and "where_email"
 # (turned into a mailto link inside "where").
@@ -2654,6 +2656,45 @@ EVENTS = [
         "url": "https://luma.com/x3ok4jhy",
         "where": "Tickets are CA$100 (about US$71, €62 or £53). You will get your ticket on Luma.",
     },
+    {
+        "slug": "west-coast-sauna-summit-2027",
+        "title": "West Coast Sauna Summit 2027",
+        "schema_name": "West Coast Sauna Summit 2027",
+        "region": "Canada",
+        "kind": "In person",
+        "start": "2027-01-21",
+        "end_date": "2027-01-24",
+        "all_day": True,
+        "tz": "-08:00",                         # Maple Ridge is on PST in January
+        "end": "",
+        "badge_day": "21–24",
+        "badge_sub": "2027",
+        "date_label": "January 21 to 24, 2027",
+        "time_label": "",
+        "place": "Loon Lake Lodge, Maple Ridge, BC",
+        "venue": "Loon Lake Lodge",
+        "locality": "Maple Ridge",
+        "province": "BC",
+        "country": "CA",
+        "details": ["In person", "Sold out"],
+        "free": False,
+        "organizer": {"name": "West Coast Sauna Summit", "url": "https://www.westcoastsaunasummit.ca/"},
+        "hosts": "Hosted by the West Coast Sauna Summit",
+        "lead": "Sauna for All is part of this year’s West Coast Sauna Summit, Canada’s gathering for the sauna community. The theme, Sauna, Identity and a Sense of Place, connects with the Charter’s principle of the same name.",
+        "blocks": [
+            {"heading": "Sauna for All sessions include", "items": [
+                ("Sauna for All: Sauna as Social Infrastructure:", "a panel on public sauna’s place alongside libraries, pools and parks. Saturday 23 January."),
+                ("Sauna Traditions and Etiquette Across Cultures:", "a discussion group on the many traditions that shape how we bathe together."),
+                ("Women in the Business of Sauna:", "a group sauna for women building and running sauna businesses. Saturday 23 January."),
+                ("Community Sauna:", "a discussion group on community-led models and what makes them work. Sunday 24 January."),
+            ]},
+            {"text": "And more across the weekend. The summit is sold out, but we’ll share what comes out of these conversations on our newsletter and social media."},
+        ],
+        "zones": "",
+        "button_label": "See the summit outline",
+        "url": "https://www.westcoastsaunasummit.ca/_files/ugd/6e4620_f0b79ff83bf24752bbfc502df5a75e97.pdf",
+        "where": "The outline is a PDF on the summit’s website.",
+    },
 ]
 
 def _event_start(ev):
@@ -2663,7 +2704,9 @@ def _event_start(ev):
 
 def _event_end(ev):
     if ev.get("all_day"):
-        return _event_start(ev) + datetime.timedelta(days=1)
+        last = ev.get("end_date") or ev["start"]
+        return (datetime.datetime.fromisoformat(last + "T00:00:00" + ev["tz"])
+                + datetime.timedelta(days=1))
     if ev.get("end"):
         return datetime.datetime.fromisoformat(ev["end"])
     return _event_start(ev) + datetime.timedelta(hours=EVENT_FALLBACK_HOURS)
@@ -2675,10 +2718,16 @@ def split_events(now=None):
     past = sorted((e for e in EVENTS if _event_end(e) < now), key=_event_start, reverse=True)
     return upcoming, past
 
+def _event_date_with_year(ev):
+    """The date line plus its year, unless the label already carries it."""
+    year = str(_event_start(ev).year)
+    return ev["date_label"] if year in ev["date_label"] else f'{ev["date_label"]}, {year}'
+
 def _event_block_html(block):
     """One headed block under the intro: a bullet list, a paragraph, or both.
     A list item is a string, or a (bold lead-in, rest) pair."""
-    html = f'<h4 class="event-list-head">{esc(block["heading"])}</h4>'
+    html = (f'<h4 class="event-list-head">{esc(block["heading"])}</h4>'
+            if block.get("heading") else "")
     if block.get("items"):
         items = ""
         for item in block["items"]:
@@ -2707,13 +2756,18 @@ def event_card(ev):
     # The visible label is "Register"; the accessible one says what for and
     # that it leaves the site.
     aria = esc(f'{ev["button_label"]}: {ev["title"]} (opens in a new tab)')
+    badge_day = esc(ev.get("badge_day") or start.day)
+    badge_sub = esc(ev.get("badge_sub") or start.strftime("%a"))
+    badge_class = "event-date event-date--range" if ev.get("badge_day") else "event-date"
+    who = (f'<p class="event-who"><strong>Who should come:</strong> {esc(ev["who"])}</p>'
+           if ev.get("who") else "")
     # The data-* attributes let js/main.js move an event to "Past events" in
     # the browser the moment it ends, without waiting for the next rebuild.
-    return f'''<article class="event-card" id="{ev["slug"]}" data-end="{_event_end(ev).isoformat()}" data-date="{esc(ev["date_label"])}, {start.year}" data-title="{esc(ev["title"])}" data-region="{esc(ev["region"])}">
-      <div class="event-date" aria-hidden="true">
+    return f'''<article class="event-card" id="{ev["slug"]}" data-end="{_event_end(ev).isoformat()}" data-date="{esc(_event_date_with_year(ev))}" data-title="{esc(ev["title"])}" data-region="{esc(ev["region"])}">
+      <div class="{badge_class}" aria-hidden="true">
         <span class="event-date-month">{start.strftime("%b")}</span>
-        <span class="event-date-day">{start.day}</span>
-        <span class="event-date-weekday">{start.strftime("%a")}</span>
+        <span class="event-date-day">{badge_day}</span>
+        <span class="event-date-weekday">{badge_sub}</span>
       </div>
       <div class="event-body">
         <p class="event-tags"><span class="event-tag">{esc(ev["region"])}</span><span class="event-kind">{esc(ev["kind"])}</span></p>
@@ -2722,7 +2776,7 @@ def event_card(ev):
         <p class="event-hosts">{esc(ev["hosts"])}</p>
         <p class="event-lead">{esc(ev["lead"])}</p>
         {blocks_html}
-        <p class="event-who"><strong>Who should come:</strong> {esc(ev["who"])}</p>
+        {who}
         {zones}
         <div class="event-actions">
           <a href="{ev["url"]}" class="btn btn-solid-orange" target="_blank" rel="noopener" aria-label="{aria}">{esc(ev["button_label"])}&nbsp;&#8599;</a>
@@ -2753,6 +2807,10 @@ def event_schema(ev):
                             "address": {"@type": "PostalAddress",
                                         "addressLocality": ev["locality"],
                                         "addressCountry": ev["country"]}}
+        if ev.get("province"):
+            data["location"]["address"]["addressRegion"] = ev["province"]
+    if ev.get("end_date"):
+        data["endDate"] = ev["end_date"]
     if ev.get("end"):
         data["endDate"] = ev["end"]
     # Only claim a price where the registration page states one.
@@ -2828,7 +2886,7 @@ def page_events():
 </section>'''
 
     rows = "".join(
-        f'<li><span class="event-past-date">{esc(e["date_label"])}, {_event_start(e).year}</span>'
+        f'<li><span class="event-past-date">{esc(_event_date_with_year(e))}</span>'
         f'<span class="event-past-title">{esc(e["title"])}</span>'
         f'<span class="event-past-region">{esc(e["region"])}</span></li>'
         for e in past)
