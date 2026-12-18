@@ -2517,7 +2517,8 @@ def page_contact():
 # end of that day. Optional keys: "place" (venue line), "venue", "locality"
 # and "country" (in-person schema), "organizer", "end_date" (last day of a
 # multi-day all-day event), "badge_day" and "badge_sub" (text for the date
-# badge in place of the day and weekday), "blocks" (several headed
+# badge in place of the day and weekday), "more_url" and "more_label" (a
+# second, plain link beside the button), "blocks" (several headed
 # lists or paragraphs instead of one "list"), "zones" (omit for no time-zone
 # toggle), "price" ({"amount", "currency"}, for a paid event) and "where_email"
 # (turned into a mailto link inside "where").
@@ -2732,6 +2733,46 @@ EVENTS = [
         "url": "https://www.westcoastsaunasummit.ca/_files/ugd/6e4620_f0b79ff83bf24752bbfc502df5a75e97.pdf",
         "where": "The outline is a PDF on the summit’s website.",
     },
+    {
+        "slug": "creative-grounds-sauna-fieldlab-2027",
+        "title": "Saunthropology x Creative Grounds Sauna Fieldlab 2027",
+        "schema_name": "Saunthropology x Creative Grounds Sauna Fieldlab 2027",
+        "region": "Denmark and Sweden",
+        "kind": "In person",
+        "start": "2027-03-10",
+        "end_date": "2027-03-12",
+        "all_day": True,
+        "tz": "+01:00",                         # Copenhagen and Malmö are on CET in March
+        "end": "",
+        "badge_day": "10–12",
+        "badge_sub": "2027",
+        "date_label": "March 10 to 12, 2027",
+        "time_label": "",
+        "place": "Copenhagen and Malmö region",
+        "venue": "Copenhagen and Malmö region",
+        "locality": "Copenhagen",
+        "country": "DK",
+        "details": ["In person", "Three days"],
+        "free": False,
+        "organizer": {"name": "Rural Radicals", "url": "https://ruralradicals.com/"},
+        "hosts": "Organised by Saunthropology and Rural Radicals",
+        "lead": "How can sauna spaces create lasting social, cultural and economic value? Creative Grounds Sauna Fieldlab is a three-day immersive learning experience on sauna culture, community building, wellbeing and innovative business models.",
+        "blocks": [
+            {"text": "Through curated site visits, conversations with founders and collaborative knowledge exchange, participants will explore inspiring approaches to building thriving sauna businesses and connected communities. An opportunity to learn from international peers, exchange ideas and contribute to the development of a flourishing global sauna culture."},
+            {"heading": "Alignment with the Public Sauna-Bathing Charter", "items": [
+                "Principle 05: A Sense of Place",
+                "Principle 06: Community First",
+                "Principle 09: Wellbeing That Circulates",
+            ]},
+        ],
+        "who": "Sauna entrepreneurs, operators, designers and professionals interested in sauna culture, community building, wellbeing and innovative business models.",
+        "zones": "",
+        "button_label": "Get tickets",
+        "url": "https://buytickets.at/ruralradicals/2536991",
+        "more_label": "Find out more",
+        "more_url": "https://ruralradicals.com/projects/creativegrounds/",
+        "where": "Tickets are sold through Rural Radicals.",
+    },
 ]
 
 def _event_start(ev):
@@ -2793,6 +2834,9 @@ def event_card(ev):
     # The visible label is "Register"; the accessible one says what for and
     # that it leaves the site.
     aria = esc(f'{ev["button_label"]}: {ev["title"]} (opens in a new tab)')
+    more = (f'<a href="{ev["more_url"]}" class="event-more" target="_blank" rel="noopener" '
+            f'aria-label="{esc(ev["more_label"] + ": " + ev["title"] + " (opens in a new tab)")}">'
+            f'{esc(ev["more_label"])}&nbsp;&#8599;</a>' if ev.get("more_url") else "")
     badge_day = esc(ev.get("badge_day") or start.day)
     badge_sub = esc(ev.get("badge_sub") or start.strftime("%a"))
     badge_class = "event-date event-date--range" if ev.get("badge_day") else "event-date"
@@ -2817,7 +2861,7 @@ def event_card(ev):
         {zones}
         <div class="event-actions">
           <a href="{ev["url"]}" class="btn btn-solid-orange" target="_blank" rel="noopener" aria-label="{aria}">{esc(ev["button_label"])}&nbsp;&#8599;</a>
-          <span class="event-note">{where}</span>
+          {more}<span class="event-note">{where}</span>
         </div>
       </div>
     </article>'''
